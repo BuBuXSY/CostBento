@@ -1,0 +1,4 @@
+task_id,plus,metered
+lint,yes,yes
+tests,yes,no
+docs,no,yes

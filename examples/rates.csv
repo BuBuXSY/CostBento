@@ -1,0 +1,3 @@
+model,tier,currency,unit_tokens,input,output,cache_read,cache_write
+example,standard,CNY,1000000,2.40,12,0.12,3
+example,long,CNY,1000000,4.80,18,0.24,6
