@@ -53,5 +53,30 @@ class CliTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIsNone(json.loads(result.stdout)["plus"]["cost_per_completed_task"])
 
+    def test_breakdown_and_budget_reserve(self):
+        result = self.invoke("estimate", "--rates", EXAMPLES / "rates.csv", "--usage",
+                             EXAMPLES / "usage.csv", "--exclusive-buckets", "--budget", "8", "--reserve", "1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["by_model_tier"][0]["tier"], "standard")
+        self.assertEqual(Decimal(report["by_model_tier"][0]["total"]), Decimal("3.774"))
+        self.assertEqual(report["scenario"]["whole_identical_batches"], 1)
+        self.assertEqual(Decimal(report["scenario"]["remaining_after_observed_batch"]), Decimal("3.226"))
+
+    def test_budget_declines_insufficient_funds_and_invalid_reserve(self):
+        args = ("estimate", "--rates", EXAMPLES / "rates.csv", "--usage", EXAMPLES / "usage.csv", "--exclusive-buckets")
+        result = self.invoke(*args, "--budget", "2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(json.loads(result.stdout)["scenario"]["observed_batch_fits"])
+        self.assertEqual(self.invoke(*args, "--budget", "2", "--reserve", "3").returncode, 2)
+        self.assertEqual(self.invoke(*args, "--reserve", "1").returncode, 2)
+
+    def test_zero_cost_batch_does_not_claim_infinite_throughput(self):
+        with tempfile.TemporaryDirectory() as temp:
+            usage = Path(temp) / "usage.csv"
+            usage.write_text("task_id,model,tier,input,output,cache_read,cache_write\ncheck,example,standard,0,0,0,0\n", encoding="utf-8")
+            result = self.invoke("estimate", "--rates", EXAMPLES / "rates.csv", "--usage", usage, "--exclusive-buckets", "--budget", "10")
+            self.assertIsNone(json.loads(result.stdout)["scenario"]["whole_identical_batches"])
+
 if __name__ == "__main__":
     unittest.main()
