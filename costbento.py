@@ -2,7 +2,7 @@
 """Estimate local API invoices or compare observed costs by completed task."""
 import argparse
 import csv
-from decimal import Decimal, InvalidOperation, getcontext
+from decimal import Decimal, InvalidOperation, ROUND_FLOOR, getcontext
 import json
 from pathlib import Path
 import re
@@ -55,7 +55,7 @@ def yesno(text):
 def amount(value):
     return format(value, "f")
 
-def estimate(rates_path, usage_path):
+def estimate(rates_path, usage_path, budget=None, reserve=Decimal(0)):
     rates, currencies = {}, set()
     for _, row in csv_rows(rates_path, RATE_FIELDS):
         key = (label(row["model"]), label(row["tier"]))
@@ -71,7 +71,7 @@ def estimate(rates_path, usage_path):
     if len(currencies) != 1:
         raise ValueError("rate card must contain exactly one currency; no conversion is implied")
     total = Decimal(0)
-    tasks = {}
+    tasks, tiers = {}, {}
     buckets = dict.fromkeys(BUCKETS, Decimal(0))
     for n, row in csv_rows(usage_path, USAGE_FIELDS):
         task = label(row["task_id"])
@@ -84,13 +84,29 @@ def estimate(rates_path, usage_path):
             buckets[bucket] += cost
             subtotal += cost
         total += subtotal
+        tiers[key] = tiers.get(key, Decimal(0)) + subtotal
         tasks[task] = tasks.get(task, Decimal(0)) + subtotal
     if not tasks:
         raise ValueError("usage file contains no task observations")
-    return {"currency": currencies.pop(), "total": amount(total),
-            "by_task": {k: amount(v) for k, v in sorted(tasks.items())},
-            "by_bucket": {k: amount(v) for k, v in buckets.items()},
-            "basis": "Mutually exclusive billable buckets, before fees and tax."}
+    report = {"currency": currencies.pop(), "total": amount(total),
+              "by_task": {k: amount(v) for k, v in sorted(tasks.items())},
+              "by_bucket": {k: amount(v) for k, v in buckets.items()},
+              "by_model_tier": [{"model": model, "tier": tier, "total": amount(value)}
+                                for (model, tier), value in sorted(tiers.items())],
+              "basis": "Mutually exclusive billable buckets, before fees and tax."}
+    if budget is not None:
+        if reserve > budget:
+            raise ValueError("reserve may not exceed budget")
+        spendable = budget - reserve
+        count = int((spendable / total).to_integral_value(rounding=ROUND_FLOOR)) if total else None
+        report["scenario"] = {
+            "budget": amount(budget), "reserve": amount(reserve), "spendable": amount(spendable),
+            "remaining_after_observed_batch": amount(spendable - total),
+            "observed_batch_fits": total <= spendable, "whole_identical_batches": count,
+            "basis": "Identical batch, rates and cache mix; not a provider quota or prediction.",
+        }
+    return report
+
 
 def compare(path, plus_cost, metered_cost, currency):
     tracked = {}
@@ -119,6 +135,8 @@ def main():
     est.add_argument("--usage", required=True, type=Path)
     est.add_argument("--exclusive-buckets", required=True, action="store_true",
                      help="attest that input already excludes cache-read/write tokens")
+    est.add_argument("--budget", help="optional spend cap, in rate-card currency")
+    est.add_argument("--reserve", help="optional amount excluded from spendable budget")
     cmp = commands.add_parser("compare")
     cmp.add_argument("--tasks", required=True, type=Path)
     cmp.add_argument("--plus-cost", required=True)
@@ -127,7 +145,11 @@ def main():
     args = parser.parse_args()
     try:
         if args.action == "estimate":
-            report = estimate(args.rates, args.usage)
+            if args.reserve is not None and args.budget is None:
+                raise ValueError("--reserve requires --budget")
+            budget = dec(args.budget) if args.budget is not None else None
+            reserve = dec(args.reserve) if args.reserve is not None else Decimal(0)
+            report = estimate(args.rates, args.usage, budget, reserve)
         else:
             if not re.fullmatch(r"[A-Z]{3}", args.currency):
                 raise ValueError("expected three-letter currency code")
